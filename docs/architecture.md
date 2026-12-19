@@ -47,7 +47,7 @@ The parser projects the proposal onto known musical fields, validates timing and
 
 ### Playback and output
 
-The editor decodes into 44.1 kHz AudioBuffers. The live transport mixes at that rate even when the Mac changes its hardware format. Export uses the selected offline rate. Master compression is part of the graph, so summing independently compressed stem exports need not reproduce the mix exactly. The dry recording path uses a separate native AVAudioEngine and captures at the input rate.
+The editor creates 44.1 kHz AudioBuffers in an offline context so opening a project does not open a hardware stream. The crate, pads, references and vocal auditions acquire their own shared playback context on demand and close it when the last preview ends. The live transport mixes at that rate even when the Mac changes its hardware format. Export uses the selected offline rate. Master compression is part of the graph, so summing independently compressed stem exports need not reproduce the mix exactly. The dry recording path uses a separate native AVAudioEngine and captures at the input rate.
 
 - Adjacent regions reading the same continuous samples share one source during playback and export. Explicit fades, changed levels, pitch changes, gaps and sample retriggers keep separate envelopes.
 - Gain, pan, cutoff, echo, mute and solo update the running or suspended graph. The first echo edit on a dry track creates its delay line. Structural edits invalidate the graph.

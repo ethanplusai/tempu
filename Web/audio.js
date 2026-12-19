@@ -3,9 +3,26 @@ const bridge = (op, value = '', extra = {}) =>
     op, value, ...extra,
     ...(['agent','research'].includes(op) ? agentContext(extra.provider) : {}),
   });
-const ctx = new AudioContext({ sampleRate: 44100 }),
+// Decoding and buffer creation never need to attach to the Mac output.
+const ctx = new OfflineAudioContext(2, 1, 44100),
   sr = 44100,
   pi = Math.PI;
+// Auditions can overlap the song but must not leave a second stream running.
+// Each independent preview owns a lease until its stop/close handler runs.
+const previews = new Set();
+let previewEngine = null;
+function previewContext(owner) {
+  if (!previewEngine || previewEngine.state === 'closed')
+    previewEngine = new AudioContext({sampleRate: sr, latencyHint: 'interactive'});
+  previews.add(owner);
+  return previewEngine;
+}
+function releasePreview(owner) {
+  if (!previews.delete(owner) || previews.size) return;
+  const old = previewEngine;
+  previewEngine = null;
+  if (old.state !== 'closed') old.close().catch(() => {});
+}
 function bytes(s) {
   const raw = atob(s),
     array = new Uint8Array(raw.length);
@@ -671,9 +688,12 @@ function updateTransport() {
     }
   }
 }
+let lastPaintedHead, lastPlaying;
 function tick() {
   updateTransport();
-  position();
+  if (playing || lastPlaying !== playing || lastPaintedHead !== head) position();
+  lastPlaying = playing;
+  lastPaintedHead = head;
   requestAnimationFrame(tick);
 }
 function wav(b, depth = 16, normalize = false) {

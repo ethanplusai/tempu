@@ -1127,7 +1127,7 @@ async function testApp() {
   );
   play();
   for (let attempt = 0; attempt < 12 && head === 0; attempt++) await wait();
-  check(head > 0, 'Playhead stopped: ' + ctx.state + ' ' + ctx.currentTime);
+  check(head > 0, 'Playhead stopped: ' + output?.state + ' ' + output?.currentTime);
   halt();
   await edit((s) => (s.tracks[0].mute = true));
   check(track().mute);
