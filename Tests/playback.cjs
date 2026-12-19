@@ -164,3 +164,36 @@ test('live mute and solo keep playback and queued loops running across rapid swi
   run("blocked = true; toggleAudition(0, 'mute')");
   assert.equal(run('saved.length === 5 && saved[4].tracks[0].mute && song.tracks[0].mute'), true);
 });
+
+test('pause reads the device clock and fast resume does not rewind or reopen output', async () => {
+  const { run, engines } = fixture();
+  await run('play()');
+  run('output.currentTime = 2.04; updateTransport(); output.currentTime = 2.49; pauseTransport()');
+  assert.equal(run('head'), 20.9);
+  assert.equal(run('playing'), false);
+  await run('play()');
+  run('updateTransport()');
+  assert.equal(run('head'), 20.9);
+  assert.equal(engines.length, 2);
+  run('halt()');
+});
+
+test('live clip queue bounds startup work, handles an out-of-order score and cancels on stop', () => {
+  const { run } = fixture();
+  run(`
+    let pump, queued = [];
+    setInterval = f => { pump = f; return 1; };
+    globalThis.clearInterval = id => { if (id === 1) pump = null; };
+    const events = Array.from({length:690}, (_,i) => ({
+      time: i/5, schedule: now => queued.push(i)
+    })).reverse();
+    const cancel = clipQueue(ctx,events,true);
+  `);
+  assert.equal(run('queued.length'), 13);
+  run('ctx.currentTime = 3; pump(); pump()');
+  assert.equal(run('queued.join() === Array.from({length:28},(_,i)=>i).join()'), true);
+  run('cancel()');
+  assert.equal(run('pump'), null);
+  run('queued = []; clipQueue(ctx,events,false)');
+  assert.equal(run('queued.length'), 690);
+});
