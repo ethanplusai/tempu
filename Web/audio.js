@@ -163,7 +163,9 @@ function synth(t, beat) {
   }
   return b;
 }
-async function sound(t, bpm) {
+// Key the actual decoded buffer, not a mutable track or its timeline index.
+const decodedKeys = new WeakMap();
+async function sound(t, bpm, reusable) {
   const key = JSON.stringify(
     t.asset
       ? [t.asset, t.reverse, t.vocal]
@@ -189,6 +191,7 @@ async function sound(t, bpm) {
           ].map((k) => t[k]),
         ],
   );
+  if (reusable?.has(key)) return reusable.get(key);
   if (cache.has(key)) return cache.get(key);
   let b,
     beat = 60 / bpm;
@@ -211,6 +214,7 @@ async function sound(t, bpm) {
   } else b = synth(t, beat);
   if (t.reverse)
     for (let i = 0; i < b.numberOfChannels; i++) b.getChannelData(i).reverse();
+  decodedKeys.set(b, key);
   // Auditioning many chains on a long recording should not retain every render.
   const size = (buffer) => buffer.length * buffer.numberOfChannels * 4;
   let bytesUsed = size(b);
@@ -224,10 +228,21 @@ async function sound(t, bpm) {
   cache.set(key, b);
   return b;
 }
-async function prepare(s) {
+async function prepare(s, current = buffers) {
+  // The audition cache can only hold a few long stems. Reuse the live session
+  // even after eviction so a mute never decodes a second copy of the song.
+  const reusable = new Map();
+  for (const buffer of current) {
+    const key = decodedKeys.get(buffer);
+    if (key !== undefined) reusable.set(key, buffer);
+  }
   // Bound the number of simultaneous base64, PCM and decoded copies of long stems.
   const result = [];
-  for (const track of s.tracks) result.push(await sound(track, s.bpm));
+  for (const track of s.tracks) {
+    const buffer = await sound(track, s.bpm, reusable);
+    reusable.set(decodedKeys.get(buffer), buffer);
+    result.push(buffer);
+  }
   return result;
 }
 function audible(t, s) {

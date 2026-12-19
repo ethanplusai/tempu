@@ -84,7 +84,7 @@ async function recover(saved) {
   const a = await prepare(old);
   try {
     const next = valid(take.next),
-      b = await prepare(next);
+      b = await prepare(next, a);
     pending = { ...take, a, b };
     song = take.new ? next : old;
     buffers = take.new ? b : a;

@@ -100,3 +100,30 @@ test('rejected resume retries with a working output at the same beat', async () 
   assert.equal(run('head'), 16);
   assert.equal(run('output.state'), 'running');
 });
+
+test('50 long stems survive mute, solo and reorder without decoding twice', async () => {
+  const { run } = fixture();
+  await run(`(async () => {
+    globalThis.reads = 0;
+    globalThis.window = { webkit: { messageHandlers: { tempu: {
+      postMessage: () => { reads++; return ''; }
+    } } } };
+    globalThis.atob = s => s;
+    ctx.decodeAudioData = async () => ({
+      numberOfChannels: 2, length: 6000000, getChannelData: () => new Float32Array(1)
+    });
+    song.tracks = Array.from({length: 50}, (_, i) => ({asset: 'stem' + i}));
+    buffers = await prepare(song);
+    globalThis.first = buffers[0];
+    song.tracks[0].mute = true;
+    song.tracks[2].solo = true;
+    song.tracks.reverse();
+    buffers = await prepare(song);
+  })()`);
+  assert.equal(run('reads'), 50);
+  assert.equal(run('buffers[49] === first'), true);
+  await run('song.tracks[49].reverse = true; prepare(song)');
+  assert.equal(run('reads'), 51);
+  await run("song.tracks[49].asset = 'replacement'; prepare(song)");
+  assert.equal(run('reads'), 52);
+});
