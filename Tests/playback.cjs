@@ -71,6 +71,7 @@ test('clock moving with silent output retries once then stops with feedback', as
   await run('play()');
   poll();
   assert.equal(engines.length, 3);
+  assert.equal(run('head'), 16);
   poll();
   assert.equal(engines.length, 3);
   assert.equal(run('playing'), false);
@@ -241,4 +242,62 @@ test('resume waits for asynchronous suspension and keeps the original stream', a
   await resuming;
   assert.equal(engines.length, 2);
   assert.equal(run("playing && active[0] === first && output.state === 'running'"), true);
+});
+
+test('a contiguous edit is one playback run and cannot erase a transient', () => {
+  const {run} = fixture();
+  run(`
+    const regions = [[0,4,0],[4,4,4],[8,4,8]];
+    const runs = playbackRegions({rate:1, clips:regions});
+  `);
+  assert.equal(run('runs.length'), 1);
+  assert.equal(run('runs[0][1]'), 12);
+  assert.equal(run('JSON.stringify(regions)'), '[[0,4,0],[4,4,4],[8,4,8]]');
+  for (const clip of [[4,4,0],[5,4,4],[4,4,4,.2],[4,4,4,1,.1],[4,4,4,1,0,0,1],[4,4,4,1,0,0,0,true]])
+    assert.equal(run('playbackRegions({rate:1,clips:[[0,4,0],'+JSON.stringify(clip)+']}).length'), 2);
+  assert.equal(run('playbackRegions({rate:1,clips:[[0,4,0,1,0,.2],[4,4,4]]}).length'), 2);
+  assert.equal(run('playbackRegions({rate:2,clips:[[0,4,0,1,.1],[4,4,8,1,0,.2]]})[0][5]'), .2);
+});
+
+test('device format changes reconnect once at the same beat and invalidate paused audio without playing', async () => {
+  const {run, engines, messages} = fixture();
+  run('const $ = () => null; outputRouteChanged(7,44100,2,true)');
+  await run('play()');
+  run('output.currentTime=2.04; updateTransport()');
+  await run('outputRouteChanged(7,16000,1,true)');
+  assert.equal(run('head'), 20);
+  assert.equal(engines[1].state, 'closed');
+  assert.equal(run('playing'), true);
+  assert.match(messages.at(-1), /16 kHz.*Mono.*microphone/);
+  run('outputRouteChanged(7,16000,1,true)');
+  assert.equal(engines.length, 3);
+  run('pauseTransport(); outputRouteChanged(7,44100,2,true)');
+  assert.equal(run('!playing && !parked && !output && head===20'), true);
+  assert.equal(engines.length, 3);
+  await run('play()');
+  await run('outputRouteChanged(8,44100,2,false)');
+  assert.equal(engines.length, 5);
+  assert.equal(run('head'), 20);
+});
+
+test('fader release keeps the same transport, schedules only the edited parameter and saves undo', async () => {
+  const {run} = fixture();
+  const ui = fs.readFileSync(require.resolve('../Web/ui.js'), 'utf8');
+  const actions = fs.readFileSync(require.resolve('../Web/actions.js'), 'utf8');
+  run(ui.slice(ui.indexOf('function bindSlider'), ui.indexOf('function board()')));
+  run(actions.slice(actions.indexOf('function finishFader'), actions.indexOf('function toggleAudition')));
+  await run('play()');
+  run(`
+    const first = active[0], calls = [], slider = {value:'.42'};
+    const $ = id => id === 'gain0' ? slider : id === 'outgain0' ? null : {};
+    const before=[], pending=false,busy=false,waiting=false,clone=structured=>JSON.parse(JSON.stringify(structured));
+    let after=[1], saved;
+    const persist=async()=>{saved=song.tracks[0].gain},fail=e=>{throw e};
+    const param={setTargetAtTime(...args){calls.push(args)}};
+    first.nodes=[{gain:{gain:param},pan:{pan:param},filter:{frequency:param}}];
+    bindSlider('gain',song.tracks[0],0);
+    slider.oninput(); slider.onchange();
+  `);
+  assert.equal(run('first===active[0] && playing && calls.length===1 && calls[0][0]===.42'), true);
+  assert.equal(run('before[0].tracks[0].gain===1 && saved===.42 && !after.length'), true);
 });
