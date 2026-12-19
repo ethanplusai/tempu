@@ -12,6 +12,8 @@ function fixture() {
       this.currentTime = 0;
     }
     async close() { this.state = 'closed'; }
+    async suspend() { this.state = 'suspended'; }
+    async resume() { this.state = 'running'; }
   }
   const context = vm.createContext({
     AudioContext, setInterval() {}, setTimeout, clearTimeout,
@@ -196,4 +198,47 @@ test('live clip queue bounds startup work, handles an out-of-order score and can
   assert.equal(run('pump'), null);
   run('queued = []; clipQueue(ctx,events,false)');
   assert.equal(run('queued.length'), 690);
+});
+
+
+test('pause preserves the graph and never schedules a device close on idle', async () => {
+  const {run, engines} = fixture();
+  await run('play()');
+  run('const firstGraph = active[0]; output.currentTime = 1.04; pauseTransport()');
+  assert.equal(engines[1].state, 'suspended');
+  assert.equal(run('head'), 18);
+  await run('play()');
+  assert.equal(run('active[0] === firstGraph && playing && !parked'), true);
+  assert.equal(engines[1].state, 'running');
+  run('pauseTransport(); head = 24');
+  await run('play()');
+  assert.equal(run('active[0] !== firstGraph && head === 24'), true);
+  assert.equal(engines[1].state, 'closed');
+});
+
+test('a rapid second pause cancels resume while the first suspend is unresolved', async () => {
+  const {run} = fixture();
+  await run('play()');
+  run('output.suspend = () => new Promise(resolve => globalThis.finish = resolve); pauseTransport()');
+  const resuming = run('play()');
+  run('pauseTransport(); finish()');
+  await resuming;
+  assert.equal(run('!playing && !parked && !active.length && output === null'), true);
+});
+
+test('resume waits for asynchronous suspension and keeps the original stream', async () => {
+  const {run, engines} = fixture();
+  await run('play()');
+  run(`
+    const first = active[0];
+    output.suspend = () => new Promise(resolve => globalThis.finish = () => {
+      output.state = 'suspended'; resolve();
+    });
+    pauseTransport();
+  `);
+  const resuming = run('play()');
+  run('finish()');
+  await resuming;
+  assert.equal(engines.length, 2);
+  assert.equal(run("playing && active[0] === first && output.state === 'running'"), true);
 });

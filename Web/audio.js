@@ -434,22 +434,34 @@ function liveMix() {
 // Keep recording, previews and decoded assets independent of the hardware stream.
 let output = null, failedChecks = 0, lastClock = 0, retries = 0;
 const samples = new Float32Array(2048);
-let idleClose;
+// A normal pause freezes the graph, including automation, effect tails and
+// queued clips. A seek or structural edit must invalidate that graph.
+let parked = null;
 function pauseTransport() {
-  // Read the device clock even if drawing the last frame was delayed.
   if (playing && active.length) updateTransport();
-  const warm = active.length > 0 && output?.state === 'running';
-  halt(warm);
-  if (warm) {
-    const pausedVersion = version;
-    idleClose = setTimeout(() => {
-      if (version === pausedVersion && !playing) halt();
-    }, 15000);
+  if (!active.length || output?.state !== 'running' || parked) {
+    halt();
+    paintTransport();
+    return;
   }
+  const engine = output;
+  const token = ++version;
+  playing = false;
+  const hold = parked = { head, range: range(), cycle, song, buffers };
+  const fallback = setTimeout(() => {
+    if (version === token && parked === hold) halt();
+  }, 350);
+  hold.ready = engine.suspend().then(
+    () => clearTimeout(fallback),
+    () => {
+      clearTimeout(fallback);
+      if (version === token && parked === hold) halt();
+    },
+  );
   paintTransport();
 }
 function halt(keepOutput = false) {
-  clearTimeout(idleClose);
+  parked = null;
   version++;
   active.forEach((g) => g.stop());
   active = [];
@@ -477,9 +489,14 @@ function range() {
 }
 async function play(recovering = false) {
   if (dictation) return toast('Finish dictation before playback.');
-  halt(true);
-  const ticket = version;
   const [a, z] = range();
+  const hold = parked;
+  const reuse = hold && hold.song === song && hold.buffers === buffers &&
+    hold.head === head && hold.cycle === cycle && hold.range[0] === a &&
+    hold.range[1] === z && output && output.state !== 'closed';
+  if (reuse) version++;
+  else halt(!hold);
+  const ticket = version;
   if (z <= a) return halt();
   if (head < a || head >= z) head = a;
   if (!recovering) retries = 0;
@@ -488,10 +505,12 @@ async function play(recovering = false) {
   let timeout;
   try {
     // Let WebKit negotiate the device rate. AudioBuffers retain their own rates.
-    const engine = output ??= new AudioContext();
-    if (engine.state !== 'running') {
+    const engine = output ??= new AudioContext({latencyHint: 'interactive'});
+    if (reuse || engine.state !== 'running') {
       await Promise.race([
-        engine.resume(),
+        reuse ? hold.ready.then(() => {
+          if (ticket === version) return engine.resume();
+        }) : engine.resume(),
         new Promise((_, reject) => {
           timeout = setTimeout(() => reject(new Error('Audio start timed out')), 2000);
         }),
@@ -501,6 +520,10 @@ async function play(recovering = false) {
     if (engine.state !== 'running') throw new Error('Audio unavailable');
     failedChecks = 0;
     lastClock = engine.currentTime;
+    if (reuse) {
+      parked = null;
+      return;
+    }
     const when = lastClock + 0.04;
     origin = when - (head * 60) / song.bpm;
     active = [graph(engine, song, buffers, head, z, when)];
@@ -545,7 +568,7 @@ function expectsSignal() {
   });
 }
 function checkOutput() {
-  if (!playing || !active.length) return;
+  if (!playing || parked || !active.length) return;
   const stalled = output.state !== 'running' || output.currentTime <= lastClock;
   lastClock = output.currentTime;
   const signal = !stalled && active.some(g => g.meters.some(m => {
@@ -560,7 +583,7 @@ function checkOutput() {
 }
 setInterval(checkOutput, 250);
 function updateTransport() {
-  if (playing && active.length) {
+  if (playing && !parked && active.length) {
     const beat = 60 / song.bpm,
       [a, z] = range();
     head = Math.max(head, (output.currentTime - origin) / beat);
