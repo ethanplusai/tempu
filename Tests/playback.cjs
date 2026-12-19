@@ -127,3 +127,40 @@ test('50 long stems survive mute, solo and reorder without decoding twice', asyn
   await run("song.tracks[49].asset = 'replacement'; prepare(song)");
   assert.equal(run('reads'), 52);
 });
+
+test('live mute and solo keep playback and queued loops running across rapid switches', async () => {
+  const { run } = fixture();
+  const actions = fs.readFileSync(require.resolve('../Web/actions.js'), 'utf8');
+  run(actions.slice(actions.indexOf('function toggleAudition'), actions.indexOf('async function edit(change)')));
+  run(`
+    const clone = structured => JSON.parse(JSON.stringify(structured));
+    const before = [], saved = [], classes = {};
+    let after = [1], blocked = false;
+    const locked = () => blocked;
+    const persist = async () => saved.push(clone(song));
+    const fail = e => { throw e; };
+    const $ = id => ({closest: () => $(id), classList: {
+      toggle: (key, value) => classes[id + key] = value
+    }});
+    song.tracks = Array.from({length: 50}, () => ({gain: .6, mute: false, solo: false}));
+    const original = song.tracks[0];
+    output = { currentTime: 12 };
+    playing = true;
+    active = [0, 1].map(() => ({nodes: song.tracks.map(() => ({
+      gain: {gain: {setTargetAtTime(...args) { this.args = args; }}}
+    }))}));
+    const start = active[0];
+    toggleAudition(0, 'mute');
+    toggleAudition(1, 'solo');
+    toggleAudition(2, 'solo');
+    toggleAudition(3, 'solo', true);
+  `);
+  assert.equal(run('active.every(g => g.nodes[3].gain.gain.args.join() === "0.6,12,0.004" && g.nodes[1].gain.gain.args[0] === 0)'), true);
+  assert.equal(run('classes.s3solo && !classes.s1solo && classes.m0muted && classes.track2silent'), true);
+  await run("toggleAudition(3, 'solo', true)");
+  assert.equal(run('active.every(g => g.nodes[0].gain.gain.args[0] === 0 && g.nodes[49].gain.gain.args[0] === .6)'), true);
+  assert.equal(run('playing && active[0] === start && original === song.tracks[0] && head === 16'), true);
+  assert.equal(run('!before[0].tracks[0].mute && before[4].tracks[3].solo && !after.length'), true);
+  run("blocked = true; toggleAudition(0, 'mute')");
+  assert.equal(run('saved.length === 5 && saved[4].tracks[0].mute && song.tracks[0].mute'), true);
+});

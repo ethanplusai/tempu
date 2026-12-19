@@ -150,6 +150,37 @@ async function commit(next, previous = song, remember = true) {
     busy = false;
   }
 }
+// Keep the existing track objects bound to the faders. Auditioning must not
+// stop playback, rebuild the audio graph or redraw the waveform canvases.
+function toggleAudition(index, key, exclusive = false) {
+  const tracks = song.tracks;
+  const target = tracks[index];
+  if (!target || locked()) return;
+  before.push(clone(song));
+  if (before.length > 80) before.shift();
+  after = [];
+  const wasAudible = tracks.map((t) => audible(t, song));
+  if (exclusive && key === 'solo') {
+    const only = target.solo && !tracks.some((t) => t !== target && t.solo);
+    for (const t of tracks) t.solo = t === target && !only;
+  } else {
+    target[key] = !target[key];
+  }
+  const now = output?.currentTime;
+  tracks.forEach((t, i) => {
+    const heard = audible(t, song);
+    if (heard !== wasAudible[i]) {
+      for (const graph of active)
+        graph.nodes[i].gain.gain.setTargetAtTime(heard ? t.gain : 0, now, 0.004);
+    }
+    $('m' + i)?.classList.toggle('muted', t.mute);
+    $('s' + i)?.classList.toggle('solo', t.solo);
+    $('track' + i)?.closest('.lane')?.classList.toggle('silent', !heard);
+  });
+  $('undo').disabled = false;
+  $('redo').disabled = true;
+  return persist().catch(fail);
+}
 async function edit(change) {
   if (locked()) {
     paint();
@@ -432,7 +463,7 @@ function layerMenu() {
       ],
       [
         t.solo ? 'Unsolo' : 'Solo',
-        () => edit((s) => (s.tracks[idx].solo = !t.solo)),
+        () => toggleAudition(idx, 'solo'),
       ],
       [
         'Duplicate layer',
