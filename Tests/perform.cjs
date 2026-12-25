@@ -82,3 +82,19 @@ test('controller labels keep playable ports and remove only generated pad metada
   assert.equal(padTitle({voice:'bell'}), 'bell');
   assert.equal(padTitle(), 'Empty');
 });
+
+test('native note flag and MIDI clock survive UI delays, sustain and repeated strikes', () => {
+  const strikes = [], stops = [];
+  const gate = midiGate((ch, pitch, gain, _slot, _custom, direct, stamp) => {
+    strikes.push([pitch, direct, stamp]);
+    return {pitch};
+  }, (v, _force, stamp) => stops.push([v.pitch, stamp]));
+  gate.receive([4, 9, 1, 60, 88, 1, 900]);
+  gate.receive([4, 9, 1, 60, 83, 1, 1000]);
+  gate.receive([4, 11, 1, 64, 127, 1, 1050]);
+  gate.receive([4, 9, 1, 60, 0, 1, 1200]);
+  gate.receive([4, 11, 1, 64, 0, 1, 1750]);
+  gate.receive([4, 9, 1, 36, 88, 0, 1800]);
+  assert.deepEqual(strikes, [[60, true, 900], [60, true, 1000], [36, false, 1800]]);
+  assert.deepEqual(stops, [[60, 1000], [60, 1750]]);
+});

@@ -1,3 +1,4 @@
+#include "KeyOutput.h"
 #import <AVFoundation/AVFoundation.h>
 #ifdef __cplusplus
 extern "C" {

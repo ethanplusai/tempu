@@ -153,6 +153,11 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       let current = OutputRoute.current()
       defer { candidate = current }
       guard let r = current, candidate == r, last != r else { return }
+      if last != nil, let input = self?.performance, input.connected {
+        input.buffer.restore()
+        input.monitor.routeChanged()
+        input.deliver?("device", !input.monitor.meter().isEmpty)
+      }
       last = r
       self?.web.evaluateJavaScript(
         "window.outputRouteChanged?.(\(r.device),\(r.rate),\(r.channels),\(r.bluetooth))")
@@ -259,6 +264,32 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       }
       do { reply(try performance.start(), nil) }
       catch { reply(nil, error.localizedDescription) }
+      return
+    }
+    if op == "midiPatch" {
+      reply(performance.connected && performance.monitor.configure(d), nil)
+      return
+    }
+    if op == "midiPanic" {
+      performance.monitor.panic()
+      reply(true, nil)
+      return
+    }
+    if op == "midiDevice" {
+      reply(performance.buffer.status(), nil)
+      return
+    }
+    if op == "midiBuffer" {
+      guard performance.connected, let enable = d["enable"] as? Bool else {
+        reply(false, nil)
+        return
+      }
+      let ok = enable ? performance.buffer.enable() : performance.buffer.restore()
+      reply(ok, nil)
+      return
+    }
+    if op == "midiPeak" {
+      reply(performance.monitor.meter(), nil)
       return
     }
     if op == "midiClose" {

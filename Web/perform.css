@@ -165,3 +165,6 @@ body.pinning .clip,
 body.pinning #times {
   cursor: crosshair !important;
 }
+
+#performBox #directIO[hidden] { display: none; }
+#fastKeys[aria-pressed="true"] { border-color: #62ba97; color: #a7edcc; }
