@@ -915,6 +915,12 @@ function setup() {
     }
   };
   document.onkeydown = (e) => {
+    if ($('modal').open && $('modal').classList.contains('performance') &&
+        e.code === 'Space' && !e.target.matches('input,textarea,select')) {
+      e.preventDefault();
+      if (!e.repeat) $('playAlong').click();
+      return;
+    }
     if ($('modal').open || e.target.matches('textarea,select,input:not([type=range])')) return;
     if (e.target.matches('input[type=range]') && e.code !== 'Space') return;
     if (

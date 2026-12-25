@@ -71,3 +71,30 @@ test('timeline pin uses arrangement time', () =>
     pinLabel('Rainfall', 160, 144),
     /Rainfall at bar 41, beat 1.00 \(66.67s\)/,
   ));
+
+test('controller labels keep playable ports and remove only generated pad metadata', () => {
+  const { padTitle, midiSources } = require('../Web/perform');
+  const name = 'KL Essential 49 mk3';
+  assert.equal(midiSources(['MIDI', 'DINTHRU', 'MCU/HUI', 'ALV'].map(p => name + ' ' + p)), name + ' MIDI');
+  assert.equal(midiSources(['Other DINTHRU']), 'Other DINTHRU');
+  assert.equal(padTitle({name:'P05 • D pulse · 53'}), 'D pulse');
+  assert.equal(padTitle({name:'D pulse · 53'}), 'D pulse · 53');
+  assert.equal(padTitle({voice:'bell'}), 'bell');
+  assert.equal(padTitle(), 'Empty');
+});
+
+test('native note flag and MIDI clock survive UI delays, sustain and repeated strikes', () => {
+  const strikes = [], stops = [];
+  const gate = midiGate((ch, pitch, gain, _slot, _custom, direct, stamp) => {
+    strikes.push([pitch, direct, stamp]);
+    return {pitch};
+  }, (v, _force, stamp) => stops.push([v.pitch, stamp]));
+  gate.receive([4, 9, 1, 60, 88, 1, 900]);
+  gate.receive([4, 9, 1, 60, 83, 1, 1000]);
+  gate.receive([4, 11, 1, 64, 127, 1, 1050]);
+  gate.receive([4, 9, 1, 60, 0, 1, 1200]);
+  gate.receive([4, 11, 1, 64, 0, 1, 1750]);
+  gate.receive([4, 9, 1, 36, 88, 0, 1800]);
+  assert.deepEqual(strikes, [[60, true, 900], [60, true, 1000], [36, false, 1800]]);
+  assert.deepEqual(stops, [[60, 1000], [60, 1750]]);
+});
