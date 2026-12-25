@@ -65,6 +65,7 @@ let song = demo(),
 const track = () => song.tracks[idx],
   selectedClip = () => track()?.clips[ci];
 function paintTransport() {
+  if ($('playAlong')) $('playAlong').textContent = playing ? 'Pause song' : 'Play song';
   $('play').innerHTML = icon(playing ? 'pause' : 'play', 16);
   if ($('previewTour'))
     $('previewTour').innerHTML =
@@ -473,6 +474,7 @@ function roll(t) {
   };
 }
 function paint() {
+  window.checkMonitor?.();
   $('toolbar').hidden = view !== 'arrange';
 
   for (let key of ['mix', 'arrange'])

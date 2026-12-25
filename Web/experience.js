@@ -517,6 +517,8 @@ function welcome(first, step = 0) {
     });
 }
 function studioCommand(id) {
+  if (id === 'play' && $('modal').open && $('modal').classList.contains('performance'))
+    return $('playAlong').click();
   if ($('modal').open) {
     if (id === 'activity' && $('modal').classList.contains('activityView')) $('modal').close();
     return;

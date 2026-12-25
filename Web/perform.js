@@ -121,8 +121,18 @@ function performanceTake(events, at, bpm, tracks, make) {
   }
   return [...lanes.values()];
 }
+function padTitle(sound) {
+  return (sound?.name || sound?.voice || 'Empty').replace(/^P[0-9]{2} • (.+) · [0-9]+$/, '$1');
+}
+function controlPort(name) {
+  return /(?:^| )(?:MCU(?:\/HUI)?|HUI|DINTHRU|ALV)$/i.test(name);
+}
+function midiSources(list) {
+  const music = list.filter(name => !controlPort(name));
+  return (music.length ? music : list).join(' · ');
+}
 if (typeof module !== 'undefined')
-  module.exports = { humNotes, midiGate, pinLabel, performanceTake };
+  module.exports = { padTitle, midiSources, humNotes, midiGate, pinLabel, performanceTake };
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   window.startPins = (d) => {
     const cue = $('pinCue');
@@ -205,15 +215,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     );
     return true;
   };
+  let monitor;
+  window.checkMonitor = () => {
+    if (monitor && !monitor.matches()) monitor.stop();
+  };
   function performPanel(initial, requestedPad = 0, io = bridge) {
     if (locked() || $('modal').open) return;
-    if (playing) {
-      halt();
-      paintTransport();
-    }
+    window.checkMonitor();
+    const prior = monitor;
+    if (prior) prior.stop(true);
     const at = head,
       sec = 60 / song.bpm,
-      owner = {},
       dialog = $('modal');
     const choices = [
       'bell',
@@ -243,9 +255,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     modal(
       'Perform',
       '<div id="performBox">' +
-        '<div class="io"><button id="humNow" class="primary">Hum / voice memo</button><button id="openMidi">Connect MIDI</button><button id="captureNotes">Record keys</button><button id="stopKeys">Stop sounds</button></div>' +
-        '<div class="strip"><div id="devices">Play below or connect your USB keyboard. Use headphones for mic input.</div><div id="perfMessage" role="status"></div></div>' +
-        '<div class="io"><label>Sound<select id="playSource">' +
+        '<div class="io"><button id="playAlong" class="primary">Play song</button><button id="openMidi">Connect MIDI</button><button id="captureNotes">Record keys</button><button id="stopKeys">Stop sounds</button><button id="humNow">Hum / voice memo</button></div>' +
+        '<div class="strip"><div class="signal"><div id="devices">Play below or connect your USB keyboard. Use headphones for mic input.</div><label>Keys out <meter id="keysOut" min="0" max="60" value="0"></meter></label></div><div id="perfMessage" role="status"></div></div>' +
+        '<div class="io patch"><label>Sound<select id="playSource">' +
         choices.map((x) => '<option>' + x + '</option>').join('') +
         sampleOptions +
         '</select></label>' +
@@ -260,11 +272,39 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         '</div><div class="io"><button id="hearTake">Hear take</button><button id="saveMemo">Save WAV</button><button id="shareHum" hidden>Share take</button><button id="voiceKeys">Try on sound</button><button id="useTake">Add take</button><button id="keepSound" hidden>Add preview</button><button id="chatTake">Draft for chat</button></div></div></div>',
       'performance',
     );
+    const message = $('perfMessage');
+    const badge = $('perform');
     const say = (text) => {
-      $('perfMessage').textContent = text;
+      message.textContent = text;
+      if (monitor) badge.title = text;
     };
-    const context = previewContext(owner);
+    // Live input follows the hardware clock. Web Audio resamples project buffers.
+    const context = new AudioContext({ latencyHint: 'interactive' });
     context.resume().catch(fail);
+    const monitorBus = context.createDynamicsCompressor();
+    monitorBus.threshold.value = -5;
+    monitorBus.knee.value = 3;
+    monitorBus.ratio.value = 14;
+    monitorBus.attack.value = 0.002;
+    monitorBus.release.value = 0.1;
+    // Meter the actual audio sent to the device, including quick taps.
+    const meter = $('keysOut'), analyser = context.createAnalyser();
+    analyser.fftSize = 4096;
+    monitorBus.connect(analyser).connect(context.destination);
+    const pcm = new Float32Array(analyser.fftSize);
+    let meterTimer;
+    function measureOutput() {
+      meterTimer = null;
+      if (closed) return;
+      analyser.getFloatTimeDomainData(pcm);
+      let peak = 0;
+      for (const value of pcm) peak = Math.max(peak, Math.abs(value));
+      const db = Math.round(20 * Math.log10(Math.max(0.001, peak)));
+      meter.value = Math.max(0, db + 60);
+      meter.title = db <= -60 ? 'Quiet' : db + ' dBFS';
+      badge.style.setProperty('--output', meter.value / 60 * 100 + '%');
+      if (live.size || meter.value) meterTimer = setTimeout(measureOutput, 33);
+    }
     let closed = false,
       working = false,
       mic = false,
@@ -273,11 +313,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       startTime,
       memo,
       events = [],
-      midi = false,
+      midi = !!prior,
       learn = false,
       selected = clamp(requestedPad - 1, 0, 15),
       patches = new Map();
-    const saved = song.performance || {};
+    const saved = prior || song.performance || {};
+    let backgroundKeys, endpoints = prior?.endpoints || [];
+    function badgeState() {
+      badge.classList.toggle('midiLive', midi);
+      badge.textContent = midi ? 'Perform · MIDI' : 'Perform';
+      badge.title = midi ? 'MIDI enabled · Open Perform to disconnect' : 'Hum a melody, play MIDI or map pads';
+    }
     const pads = sequence(16, (i) => {
       const p = saved.pads?.[i];
       return p && typeof p === 'object' ? clone(p) : {};
@@ -318,13 +364,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const end = Math.min(data.length, offset + sr * 3);
       while (offset < end && Math.abs(data[offset]) < 0.018) offset++;
       if (offset === end) offset = Math.floor(pos * sr);
-      $('sampleAt').value = (offset / sr).toFixed(4);
-      $('keyRoot').value = pitchAt(data, offset, sr) || 60;
+      const preset = pads.find(p => p.sound?.index === i)?.sound;
+      $('sampleAt').value = preset?.offset ?? (offset / sr).toFixed(4);
+      $('sampleLen').value = preset?.length ?? Math.min(3, buf.duration - offset / sr);
+      $('keyRoot').value = preset?.root ?? (pitchAt(data, offset, sr) || 60);
     }
     source.onchange = choose;
     if (
       song.tracks[initial]?.asset &&
-      ((initial === idx && focus) ||
+      ((!prior && initial === idx && focus) ||
         requestedPad ||
         !validSound(saved.keys) ||
         initial !== idx)
@@ -369,13 +417,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             i +
             '" class="' +
             (i === selected ? 'active' : '') +
-            '"><small>' +
+            '" title="' + esc(p.sound?.name || p.sound?.voice || 'Empty') + '"><small>' +
             String(i + 1).padStart(2, '0') +
             ' · ' +
             (p.link ? esc(p.link) : 'Unmapped') +
-            '</small>' +
-            esc(p.sound?.name || p.sound?.voice || 'Empty') +
-            '</button>',
+            '</small><span>' + esc(padTitle(p.sound)) + '</span></button>',
         )
         .join('');
       pads.forEach((p, i) =>
@@ -424,7 +470,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         v.event.duration = clamp(nowBeat() - v.event.beat, 0.03, 128);
       if (!force && v.sound.pad) return;
       v.done = true;
-      const now = context.currentTime;
+      // A short tap can arrive in the same CoreMIDI batch as note-on. Do
+      // not cancel the attack before Web Audio renders its first frame.
+      const now = force ? context.currentTime : Math.max(context.currentTime, v.releaseAt);
       v.g.gain.cancelScheduledValues(now);
       v.g.gain.setTargetAtTime(0, now, 0.009);
       v.src.stop(now + 0.05);
@@ -444,7 +492,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const i =
         slot ??
         (ch >= 0 ? pads.findIndex((p) => p.link === link && p.sound) : -1);
-      const sound = custom || pads[i]?.sound || current();
+      const sound = custom || pads[i]?.sound || backgroundKeys || current();
+      if (context.state !== 'running')
+        context.resume().catch(() => say('Audio paused. Click Test to resume.'));
       if (sound.pad) n = sound.root ?? 60;
       if (sound.index != null && Math.abs(n - sound.root) > 24) {
         say('Sample range is ±24 semitones. Adjust the root note.');
@@ -489,14 +539,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         live.delete(first);
       }
       const time = context.currentTime,
-        amp = velocity * (sound.level ?? 0.55);
+        amp = Math.sqrt(velocity) * (sound.level ?? 0.55);
       g.gain.setValueAtTime(0, time);
       g.gain.linearRampToValueAtTime(amp, time + Math.min(0.004, len / 4));
       g.gain.setValueAtTime(amp, time + len * 0.85);
       g.gain.linearRampToValueAtTime(0, time + len);
-      src.connect(g).connect(context.destination);
-      const v = { src, g, sound };
+      src.connect(g).connect(monitorBus);
+      const v = { src, g, sound, releaseAt: time + Math.min(len * 0.5, 0.045) };
       live.add(v);
+      if (!meterTimer) measureOutput();
       if (armed && events.length < 1024) {
         startTime ??= time;
         v.event = {
@@ -560,38 +611,56 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       };
       kb.append(k);
     }
+    const deviceLabel = $('devices');
     function devices(list) {
-      $('devices').textContent = list.length
-        ? 'MIDI · ' + list.join(' · ')
+      endpoints = list;
+      deviceLabel.title = list.join(' · ');
+      deviceLabel.textContent = list.length
+        ? 'MIDI · ' + midiSources(list)
         : 'Listening for a CoreMIDI keyboard or pad controller…';
     }
     window.performanceInput = (kind, payload) => {
+      window.checkMonitor();
       if (closed || !midi) return;
       if (kind === 'devices') devices(payload);
       if (kind === 'lost') gate.panic(payload + '/');
+      if (kind === 'transport' && !mic && !working && !busy && !waiting && (!dialog.open || dialog.classList.contains('performance'))) {
+        if (payload === 94 && !playing) play();
+        if (payload === 93 && playing) pauseTransport();
+        if (payload === 91) seek(0);
+      }
       if (kind === 'events') payload.forEach(gate.receive);
     };
+    if (prior) {
+      devices(endpoints);
+      badgeState();
+      $('openMidi').textContent = 'Disconnect MIDI';
+    }
+    on('playAlong', () => $('play').click());
+    $('playAlong').textContent = playing ? 'Pause song' : 'Play song';
     on('openMidi', async () => {
       try {
         midi = !midi;
         if (midi) {
           await context.resume();
           if (closed || !midi) return;
-          const list = await bridge('midiOpen');
+          const list = await io('midiOpen');
           if (!closed && midi) devices(list);
         } else {
           silence();
-          await bridge('midiClose');
+          await io('midiClose');
           $('devices').textContent = 'MIDI off';
         }
       } catch (e) {
         midi = false;
         say(e.message);
       }
+      badgeState();
       if (!closed)
         $('openMidi').textContent = midi ? 'Disconnect MIDI' : 'Connect MIDI';
     });
     function buttons() {
+      $('playAlong').disabled = mic || working;
       $('humNow').textContent = mic ? 'Stop mic' : 'Hum / voice memo';
       $('humNow').classList.toggle('hot', mic);
       $('humNow').disabled = working || armed;
@@ -685,6 +754,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         } else {
           silence();
           say('Starting your microphone…');
+          if (playing) pauseTransport();
           const info = await io('micBegin', '', { monitor: false });
           if (closed) return;
           await io('micArm', '', {
@@ -747,6 +817,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         src.connect(g).connect(context.destination);
         const v = { src, g, sound: {} };
         live.add(v);
+      if (!meterTimer) measureOutput();
         src.onended = () => live.delete(v);
         src.start();
       } else playNotes(events);
@@ -885,17 +956,36 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     buttons();
     say(
-      'Hum one note at a time for editable notes. Save WAV keeps the actual voice.',
+      'Space plays the song. Close this panel to keep playing MIDI in Arrange.',
     );
-    dialog.onclose = () => {
+    function stop(reopen = false) {
       closed = true;
+      clearTimeout(meterTimer);
+      badge.style.removeProperty('--output');
+      silence();
+      if (midi && !reopen) io('midiClose').catch(fail);
+      midi = false;
+      badgeState();
+      window.performanceInput = null;
+      monitor = null;
+      context.close().catch(fail);
+    }
+    dialog.onclose = () => {
       clearTimeout(timer);
-      endReplay();
       silence();
       if (mic || working) io('micCancel').catch(fail);
-      if (midi) bridge('midiClose').catch(fail);
-      window.performanceInput = null;
-      releasePreview(owner);
+      if (!midi || mic || working) return stop();
+      // Keep only the selected patch and pad map live. No hidden recording.
+      armed = learn = false;
+      backgroundKeys = current();
+      const assets = [backgroundKeys, ...pads.map(p => p.sound)].filter(s => s?.index != null)
+        .map(s => [s.index, song.tracks[s.index]?.asset]);
+      const project = song.title;
+      monitor = {
+        keys: backgroundKeys, pads, stop, get endpoints() { return endpoints; },
+        matches: () => project === song.title && assets.every(([i, id]) => id && song.tracks[i]?.asset === id),
+      };
+      badgeState();
     };
   }
   on('perform', () => performPanel(idx));
@@ -903,7 +993,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     window.testPerformance = async function (wait) {
       const count = song.tracks.length;
       const io = async (op) =>
-        op === 'micBegin'
+        op === 'midiOpen'
+          ? ['KL Essential 49 mk3 MIDI', 'KL Essential 49 mk3 MCU/HUI']
+          : op === 'micBegin'
           ? { input: 'Test' }
           : op === 'micEnd'
             ? bridge('testVoice')
@@ -912,6 +1004,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               : true;
       performPanel(idx, 0, io);
       check($('testKeys').children.length === 25, 'Missing keys');
+      await $('openMidi').onclick();
+      check($('devices').textContent === 'MIDI · KL Essential 49 mk3 MIDI', 'Port summary');
+      $('playSource').value = 'bell';
+      window.performanceInput('events', [[7, 9, 0, 60, 88], [7, 8, 0, 60, 0]]);
+      check($('perfMessage').textContent.includes('88'), 'Same-packet tap missed');
+      for (let i = 0; i < 30 && !$('keysOut').value; i++)
+        await new Promise(resolve => setTimeout(resolve, 15));
+      check($('keysOut').value > 0, 'MIDI tap produced no audio');
+      $('modal').close();
+      await wait();
+      check(monitor && $('perform').classList.contains('midiLive'), 'Lost monitor');
+      window.performanceInput('events', [[7, 9, 0, 62, 83], [7, 8, 0, 62, 0]]);
+      check($('perform').title.includes('83'), 'No input in Arrange');
+      performPanel(idx, 0, io);
+      check($('playSource').value === 'bell', 'Lost sound after reopening');
+      await $('openMidi').onclick();
+      check(!$('perform').classList.contains('midiLive'), 'Disconnect failed');
+      check([...$('padGrid').children].every(b => b.scrollWidth <= b.clientWidth + 1), 'Pad label overflow');
       $('bindPad').click();
       $('captureNotes').click();
       $('perfPad0').click();

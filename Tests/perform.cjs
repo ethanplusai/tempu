@@ -71,3 +71,14 @@ test('timeline pin uses arrangement time', () =>
     pinLabel('Rainfall', 160, 144),
     /Rainfall at bar 41, beat 1.00 \(66.67s\)/,
   ));
+
+test('controller labels keep playable ports and remove only generated pad metadata', () => {
+  const { padTitle, midiSources } = require('../Web/perform');
+  const name = 'KL Essential 49 mk3';
+  assert.equal(midiSources(['MIDI', 'DINTHRU', 'MCU/HUI', 'ALV'].map(p => name + ' ' + p)), name + ' MIDI');
+  assert.equal(midiSources(['Other DINTHRU']), 'Other DINTHRU');
+  assert.equal(padTitle({name:'P05 • D pulse · 53'}), 'D pulse');
+  assert.equal(padTitle({name:'D pulse · 53'}), 'D pulse · 53');
+  assert.equal(padTitle({voice:'bell'}), 'bell');
+  assert.equal(padTitle(), 'Empty');
+});

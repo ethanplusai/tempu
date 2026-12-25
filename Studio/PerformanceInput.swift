@@ -11,6 +11,7 @@ final class PerformanceInput {
   private var client = MIDIClientRef()
   private var port = MIDIPortRef()
   private var sources = Set<MIDIEndpointRef>()
+  private var transportSources = Set<MIDIEndpointRef>()
   private var generation = 0
   var deliver: ((String, Any) -> Void)?
 
@@ -43,7 +44,14 @@ final class PerformanceInput {
       let source = Int(bitPattern: ref)
       DispatchQueue.main.async {
         guard let self, self.generation == session, self.sources.contains(UInt32(source)) else { return }
-        self.deliver?("events", batch.messages.map { [source] + $0 })
+        // Only the dedicated control surface port uses MCU transport notes.
+        if self.transportSources.contains(UInt32(source)) {
+          for m in batch.messages where m[0] == 9 && m[1] == 0 && m[3] > 0 && [91, 93, 94].contains(m[2]) {
+            self.deliver?("transport", m[2])
+          }
+        } else {
+          self.deliver?("events", batch.messages.map { [source] + $0 })
+        }
       }
     }
     guard status == noErr else { stop(); throw Issue("Unable to open a MIDI input port.") }
@@ -62,10 +70,15 @@ final class PerformanceInput {
         sources.insert(id)
       }
     }
+    transportSources.removeAll()
     return sources.sorted().map { id in
       var name: Unmanaged<CFString>?
       MIDIObjectGetStringProperty(id, kMIDIPropertyDisplayName, &name)
-      return name.map { $0.takeRetainedValue() as String } ?? "MIDI \(id)"
+      let label = name.map { $0.takeRetainedValue() as String } ?? "MIDI \(id)"
+      if label.uppercased().hasSuffix(" MCU/HUI") || label.uppercased().hasSuffix(" MCU") {
+        transportSources.insert(id)
+      }
+      return label
     }
   }
 
